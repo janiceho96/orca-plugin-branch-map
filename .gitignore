@@ -1,0 +1,6 @@
+.orca/
+node_modules/
+brainstorms/
+*.log
+.DS_Store
+Thumbs.db

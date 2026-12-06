@@ -1,0 +1,75 @@
+{
+  "expectedRevision": 1,
+  "ops": [
+    {
+      "op": "addNode",
+      "id": "n-idempotency",
+      "parentId": "n-root",
+      "label": "Idempotency Key Store",
+      "summary": "Deduplicate incoming webhook deliveries by event ID before side effects.",
+      "kind": "decision",
+      "source": "bot"
+    },
+    {
+      "op": "addNode",
+      "id": "n-ttl-question",
+      "parentId": "n-idempotency",
+      "label": "Key Retention Window",
+      "summary": "Compare 24h vs. 7d TTL against storage footprint.",
+      "kind": "question",
+      "source": "bot"
+    },
+    {
+      "op": "addLink",
+      "id": "l-idemp-ttl",
+      "fromId": "n-idempotency",
+      "toId": "n-ttl-question",
+      "label": "retention policy"
+    },
+    {
+      "op": "upsertTlaModel",
+      "model": {
+        "id": "model-webhook-dedup",
+        "name": "Webhook Deduplication",
+        "moduleName": "WebhookDedup",
+        "sourceNodeId": "n-idempotency",
+        "variables": [
+          { "name": "seen", "initial": false, "allowedValues": [false, true] },
+          { "name": "charged", "initial": 0, "allowedValues": [0, 1, 2] }
+        ],
+        "actions": [
+          {
+            "id": "act-first",
+            "name": "ProcessFirst",
+            "guard": "~seen",
+            "updates": { "seen": "TRUE", "charged": "charged + 1" },
+            "sourceNodeId": "n-idempotency"
+          },
+          {
+            "id": "act-dup",
+            "name": "IgnoreDuplicate",
+            "guard": "seen",
+            "updates": {},
+            "sourceNodeId": "n-idempotency"
+          }
+        ],
+        "invariants": [
+          {
+            "id": "inv-once",
+            "name": "ChargedAtMostOnce",
+            "expr": "charged <= 1"
+          }
+        ],
+        "goals": [
+          {
+            "id": "goal-processed",
+            "name": "EventProcessed",
+            "expr": "seen /\\ charged = 1"
+          }
+        ],
+        "terminalExpr": "seen",
+        "maxStates": 100
+      }
+    }
+  ]
+}

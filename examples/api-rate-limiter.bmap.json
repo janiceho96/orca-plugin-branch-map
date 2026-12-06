@@ -1,0 +1,166 @@
+{
+  "version": 1,
+  "id": "api-rate-limiter",
+  "title": "API Rate Limiter Design",
+  "revision": 3,
+  "mode": "mindmap",
+  "nodes": [
+    {
+      "id": "n-root",
+      "parentId": null,
+      "label": "API Rate Limiter Design",
+      "summary": "Compare Token Bucket vs. Sliding Window Log algorithms for protecting public API endpoints.",
+      "kind": "root",
+      "source": "user",
+      "createdAt": "2026-01-17T14:00:00.000Z",
+      "updatedAt": "2026-01-17T14:00:00.000Z"
+    },
+    {
+      "id": "n-token-bucket",
+      "parentId": "n-root",
+      "label": "Token Bucket",
+      "summary": "Maintain a token counter capped at burst capacity; refill at steady intervals and deduct 1 token per request.",
+      "kind": "decision",
+      "source": "bot",
+      "createdAt": "2026-01-17T14:01:00.000Z",
+      "updatedAt": "2026-01-17T14:01:00.000Z"
+    },
+    {
+      "id": "n-tb-pro",
+      "parentId": "n-token-bucket",
+      "label": "O(1) memory & smooth burst tolerance",
+      "summary": "Stores only (tokens, lastRefillTs) per client key while allowing short legitimate bursts.",
+      "kind": "pro",
+      "source": "bot",
+      "createdAt": "2026-01-17T14:01:30.000Z",
+      "updatedAt": "2026-01-17T14:01:30.000Z"
+    },
+    {
+      "id": "n-tb-con",
+      "parentId": "n-token-bucket",
+      "label": "Requires atomic check-and-decrement",
+      "summary": "Concurrent requests can overdraft tokens unless updated atomically (e.g. Redis Lua script).",
+      "kind": "con",
+      "source": "bot",
+      "createdAt": "2026-01-17T14:02:00.000Z",
+      "updatedAt": "2026-01-17T14:02:00.000Z"
+    },
+    {
+      "id": "n-sliding-window",
+      "parentId": "n-root",
+      "label": "Sliding Window Log",
+      "summary": "Store request timestamps in a sorted set and reject when count in [now - W, now] reaches limit.",
+      "kind": "idea",
+      "source": "user",
+      "createdAt": "2026-01-17T14:02:30.000Z",
+      "updatedAt": "2026-01-17T14:02:30.000Z"
+    },
+    {
+      "id": "n-sw-pro",
+      "parentId": "n-sliding-window",
+      "label": "Exact rolling window enforcement",
+      "summary": "Eliminates boundary burst spikes seen in fixed-window counters.",
+      "kind": "pro",
+      "source": "bot",
+      "createdAt": "2026-01-17T14:03:00.000Z",
+      "updatedAt": "2026-01-17T14:03:00.000Z"
+    },
+    {
+      "id": "n-sw-con",
+      "parentId": "n-sliding-window",
+      "label": "O(N) memory per active tenant",
+      "summary": "Memory grows with request volume inside the window.",
+      "kind": "con",
+      "source": "bot",
+      "createdAt": "2026-01-17T14:03:30.000Z",
+      "updatedAt": "2026-01-17T14:03:30.000Z"
+    },
+    {
+      "id": "n-headers",
+      "parentId": "n-root",
+      "label": "Expose Retry-After & X-RateLimit-Remaining?",
+      "summary": "Should 429 responses include exact seconds until next refill token?",
+      "kind": "question",
+      "source": "user",
+      "createdAt": "2026-01-17T14:04:00.000Z",
+      "updatedAt": "2026-01-17T14:04:00.000Z"
+    }
+  ],
+  "links": [
+    {
+      "id": "l-tb-sw",
+      "fromId": "n-tb-pro",
+      "toId": "n-sw-con",
+      "label": "wins on memory"
+    }
+  ],
+  "tlaModels": [
+    {
+      "id": "model-token-bucket",
+      "name": "Token Bucket Limiter",
+      "moduleName": "ApiRateLimiter",
+      "sourceNodeId": "n-token-bucket",
+      "variables": [
+        { "name": "tokens", "initial": 2, "allowedValues": [0, 1, 2] },
+        { "name": "capacity", "initial": 2 },
+        { "name": "served", "initial": 0, "allowedValues": [0, 1, 2, 3, 4] },
+        { "name": "rejected", "initial": 0, "allowedValues": [0, 1, 2] },
+        { "name": "refills", "initial": 0, "allowedValues": [0, 1, 2] },
+        { "name": "maxRefills", "initial": 2 }
+      ],
+      "actions": [
+        {
+          "id": "act-allow",
+          "name": "AllowRequest",
+          "guard": "tokens > 0 /\\ served < 4",
+          "updates": { "tokens": "tokens - 1", "served": "served + 1" },
+          "sourceNodeId": "n-token-bucket"
+        },
+        {
+          "id": "act-reject",
+          "name": "Reject429",
+          "guard": "tokens = 0 /\\ rejected < 2",
+          "updates": { "rejected": "rejected + 1" },
+          "sourceNodeId": "n-headers"
+        },
+        {
+          "id": "act-refill",
+          "name": "RefillTick",
+          "guard": "refills < maxRefills /\\ tokens < capacity",
+          "updates": {
+            "tokens": "IF tokens + 1 > capacity THEN capacity ELSE tokens + 1",
+            "refills": "refills + 1"
+          },
+          "sourceNodeId": "n-token-bucket"
+        }
+      ],
+      "invariants": [
+        {
+          "id": "inv-tokens-bounded",
+          "name": "TokensWithinCapacity",
+          "expr": "tokens >= 0 /\\ tokens <= capacity"
+        },
+        {
+          "id": "inv-conservation",
+          "name": "TokenConservation",
+          "expr": "served <= capacity + refills"
+        }
+      ],
+      "goals": [
+        {
+          "id": "goal-burst-and-throttle",
+          "name": "BurstServedAndThrottled",
+          "expr": "served >= 2 /\\ rejected >= 1"
+        },
+        {
+          "id": "goal-recovered",
+          "name": "RecoveredAfterRefill",
+          "expr": "refills >= 1 /\\ served >= 3"
+        }
+      ],
+      "terminalExpr": "(served = 4 /\\ (tokens > 0 \\/ rejected = 2)) \\/ (tokens = 0 /\\ rejected = 2 /\\ refills = maxRefills)",
+      "maxStates": 200
+    }
+  ],
+  "updatedAt": "2026-01-17T14:05:00.000Z"
+}

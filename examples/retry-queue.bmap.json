@@ -1,0 +1,156 @@
+{
+  "version": 1,
+  "id": "retry-queue",
+  "title": "Microservice Retry & Dead-Letter Queue",
+  "revision": 3,
+  "mode": "mindmap",
+  "nodes": [
+    {
+      "id": "n-root",
+      "parentId": null,
+      "label": "Microservice Retry & Dead-Letter Queue",
+      "summary": "Design a bounded retry pipeline for webhook and job processing without infinite poison-pill loops.",
+      "kind": "root",
+      "source": "user",
+      "createdAt": "2026-01-16T09:00:00.000Z",
+      "updatedAt": "2026-01-16T09:00:00.000Z"
+    },
+    {
+      "id": "n-policy",
+      "parentId": "n-root",
+      "label": "Bounded Retry Policy (maxAttempts = 3)",
+      "summary": "Cap retries at 3 attempts with exponential backoff before routing to dead-letter storage.",
+      "kind": "decision",
+      "source": "bot",
+      "createdAt": "2026-01-16T09:01:00.000Z",
+      "updatedAt": "2026-01-16T09:01:00.000Z"
+    },
+    {
+      "id": "n-policy-pro",
+      "parentId": "n-policy",
+      "label": "Prevents worker starvation",
+      "summary": "Poison messages cannot block healthy jobs indefinitely.",
+      "kind": "pro",
+      "source": "bot",
+      "createdAt": "2026-01-16T09:01:30.000Z",
+      "updatedAt": "2026-01-16T09:01:30.000Z"
+    },
+    {
+      "id": "n-dlq",
+      "parentId": "n-root",
+      "label": "Dead-Letter Queue (DLQ)",
+      "summary": "Persist exhausted jobs with full failure metadata for operator replay.",
+      "kind": "decision",
+      "source": "user",
+      "createdAt": "2026-01-16T09:02:00.000Z",
+      "updatedAt": "2026-01-16T09:02:00.000Z"
+    },
+    {
+      "id": "n-dlq-alert",
+      "parentId": "n-dlq",
+      "label": "Alert on non-empty DLQ",
+      "summary": "Trigger on-call alert if dead-letter depth exceeds threshold.",
+      "kind": "idea",
+      "source": "bot",
+      "createdAt": "2026-01-16T09:02:30.000Z",
+      "updatedAt": "2026-01-16T09:02:30.000Z"
+    },
+    {
+      "id": "n-idempotency",
+      "parentId": "n-root",
+      "label": "Idempotent Consumers",
+      "summary": "How do we guarantee retried jobs do not double-charge or send duplicate emails?",
+      "kind": "question",
+      "source": "user",
+      "createdAt": "2026-01-16T09:03:00.000Z",
+      "updatedAt": "2026-01-16T09:03:00.000Z"
+    },
+    {
+      "id": "n-idemp-key",
+      "parentId": "n-idempotency",
+      "label": "Unique Job Execution Key",
+      "summary": "Check a transactional deduplication table before committing side effects.",
+      "kind": "idea",
+      "source": "bot",
+      "createdAt": "2026-01-16T09:03:30.000Z",
+      "updatedAt": "2026-01-16T09:03:30.000Z"
+    }
+  ],
+  "links": [
+    {
+      "id": "l-policy-dlq",
+      "fromId": "n-policy",
+      "toId": "n-dlq",
+      "label": "routes exhausted jobs"
+    }
+  ],
+  "tlaModels": [
+    {
+      "id": "model-retry-queue",
+      "name": "Retry Queue Lifecycle",
+      "moduleName": "RetryQueue",
+      "sourceNodeId": "n-policy",
+      "variables": [
+        { "name": "status", "initial": "queued", "allowedValues": ["queued", "running", "done", "dead"] },
+        { "name": "attempts", "initial": 0, "allowedValues": [0, 1, 2, 3] },
+        { "name": "maxAttempts", "initial": 3 }
+      ],
+      "actions": [
+        {
+          "id": "act-dispatch",
+          "name": "Dispatch",
+          "guard": "status = \"queued\" /\\ attempts < maxAttempts",
+          "updates": { "status": "\"running\"", "attempts": "attempts + 1" },
+          "sourceNodeId": "n-policy"
+        },
+        {
+          "id": "act-succeed",
+          "name": "Succeed",
+          "guard": "status = \"running\"",
+          "updates": { "status": "\"done\"" }
+        },
+        {
+          "id": "act-fail-retry",
+          "name": "FailAndRetry",
+          "guard": "status = \"running\" /\\ attempts < maxAttempts",
+          "updates": { "status": "\"queued\"" },
+          "sourceNodeId": "n-policy"
+        },
+        {
+          "id": "act-fail-dlq",
+          "name": "MoveToDeadLetter",
+          "guard": "status = \"running\" /\\ attempts >= maxAttempts",
+          "updates": { "status": "\"dead\"" },
+          "sourceNodeId": "n-dlq"
+        }
+      ],
+      "invariants": [
+        {
+          "id": "inv-attempt-bound",
+          "name": "AttemptsWithinBound",
+          "expr": "attempts >= 0 /\\ attempts <= maxAttempts"
+        },
+        {
+          "id": "inv-dead-exhausted",
+          "name": "DeadLetterOnlyWhenExhausted",
+          "expr": "status = \"dead\" => attempts = maxAttempts"
+        }
+      ],
+      "goals": [
+        {
+          "id": "goal-done",
+          "name": "JobCompleted",
+          "expr": "status = \"done\""
+        },
+        {
+          "id": "goal-dead",
+          "name": "DeadLetterReachable",
+          "expr": "status = \"dead\""
+        }
+      ],
+      "terminalExpr": "status = \"done\" \\/ status = \"dead\"",
+      "maxStates": 200
+    }
+  ],
+  "updatedAt": "2026-01-16T09:04:00.000Z"
+}

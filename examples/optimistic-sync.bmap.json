@@ -1,0 +1,257 @@
+{
+  "version": 1,
+  "id": "optimistic-sync",
+  "title": "Collaborative Board Sync Protocol",
+  "revision": 4,
+  "mode": "mindmap",
+  "nodes": [
+    {
+      "id": "n-root",
+      "parentId": null,
+      "label": "Collaborative Board Sync Protocol",
+      "summary": "How should an interactive UI panel and an AI agent CLI edit the same board file safely without losing each other's updates?",
+      "kind": "root",
+      "source": "user",
+      "createdAt": "2026-01-15T10:00:00.000Z",
+      "updatedAt": "2026-01-15T10:00:00.000Z"
+    },
+    {
+      "id": "n-naive",
+      "parentId": "n-root",
+      "label": "Option A: Whole-File Overwrite",
+      "summary": "Read JSON, mutate locally, write the entire file back without version checks.",
+      "kind": "idea",
+      "source": "user",
+      "createdAt": "2026-01-15T10:01:00.000Z",
+      "updatedAt": "2026-01-15T10:01:00.000Z"
+    },
+    {
+      "id": "n-naive-pro",
+      "parentId": "n-naive",
+      "label": "Simple implementation",
+      "summary": "Zero revision tracking or conflict-retry plumbing required.",
+      "kind": "pro",
+      "source": "bot",
+      "createdAt": "2026-01-15T10:01:30.000Z",
+      "updatedAt": "2026-01-15T10:01:30.000Z"
+    },
+    {
+      "id": "n-naive-con",
+      "parentId": "n-naive",
+      "label": "Silent Lost Update Race",
+      "summary": "If the bot reads rev 0 while the UI saves rev 1, the bot's blind write silently erases the user's edit. Verified by NaiveOverwrite TLA+ counterexample.",
+      "kind": "con",
+      "source": "bot",
+      "createdAt": "2026-01-15T10:02:00.000Z",
+      "updatedAt": "2026-01-15T10:02:00.000Z"
+    },
+    {
+      "id": "n-optimistic",
+      "parentId": "n-root",
+      "label": "Option B: Optimistic Revision Sync",
+      "summary": "Every mutation carries expectedRevision and atomic ops; stale writes fail with HTTP-409-style conflict so the writer reloads and retries.",
+      "kind": "decision",
+      "source": "bot",
+      "createdAt": "2026-01-15T10:03:00.000Z",
+      "updatedAt": "2026-01-15T10:03:00.000Z"
+    },
+    {
+      "id": "n-opt-pro",
+      "parentId": "n-optimistic",
+      "label": "Zero Lost Updates (Proven in TLA+)",
+      "summary": "OptimisticSync model proves NoLostUpdates and RevisionMatchesCommits across all reachable interleavings.",
+      "kind": "pro",
+      "source": "bot",
+      "createdAt": "2026-01-15T10:03:30.000Z",
+      "updatedAt": "2026-01-15T10:03:30.000Z"
+    },
+    {
+      "id": "n-opt-atomic",
+      "parentId": "n-optimistic",
+      "label": "Atomic Temp-File Rename",
+      "summary": "Write to an exclusive .tmp file, fsync, then rename with bounded lock retries so readers never see partial JSON.",
+      "kind": "decision",
+      "source": "bot",
+      "createdAt": "2026-01-15T10:04:00.000Z",
+      "updatedAt": "2026-01-15T10:04:00.000Z"
+    },
+    {
+      "id": "n-opt-q",
+      "parentId": "n-optimistic",
+      "label": "Retry budget on repeated conflicts?",
+      "summary": "Should CLI callers auto-retry up to 3 times or return exit code 2 immediately so the agent re-reads the user's new branches first?",
+      "kind": "question",
+      "source": "user",
+      "createdAt": "2026-01-15T10:04:30.000Z",
+      "updatedAt": "2026-01-15T10:04:30.000Z"
+    },
+    {
+      "id": "n-crdt",
+      "parentId": "n-root",
+      "label": "Option C: Full CRDT / Yjs Engine",
+      "summary": "Conflict-free replicated data types for real-time character-level merging.",
+      "kind": "parked",
+      "source": "user",
+      "createdAt": "2026-01-15T10:05:00.000Z",
+      "updatedAt": "2026-01-15T10:05:00.000Z"
+    },
+    {
+      "id": "n-crdt-con",
+      "parentId": "n-crdt",
+      "label": "Heavy dependency & binary state",
+      "summary": "Breaks zero-dependency goal and makes .bmap.json harder for agents and git diffs to inspect.",
+      "kind": "con",
+      "source": "bot",
+      "createdAt": "2026-01-15T10:05:30.000Z",
+      "updatedAt": "2026-01-15T10:05:30.000Z"
+    }
+  ],
+  "links": [
+    {
+      "id": "l-naive-to-opt",
+      "fromId": "n-naive-con",
+      "toId": "n-optimistic",
+      "label": "resolved by"
+    },
+    {
+      "id": "l-opt-to-crdt",
+      "fromId": "n-opt-q",
+      "toId": "n-crdt",
+      "label": "revisit if multi-user"
+    }
+  ],
+  "tlaModels": [
+    {
+      "id": "model-optimistic-sync",
+      "name": "Safe: Optimistic Revision Sync",
+      "moduleName": "OptimisticSync",
+      "sourceNodeId": "n-optimistic",
+      "variables": [
+        { "name": "diskRev", "initial": 0, "allowedValues": [0, 1, 2] },
+        { "name": "uiBase", "initial": 0, "allowedValues": [0, 1] },
+        { "name": "botBase", "initial": -1, "allowedValues": [-1, 0, 1] },
+        { "name": "uiSaved", "initial": false, "allowedValues": [false, true] },
+        { "name": "botSaved", "initial": false, "allowedValues": [false, true] },
+        { "name": "lostUpdates", "initial": 0, "allowedValues": [0, 1] }
+      ],
+      "actions": [
+        {
+          "id": "act-bot-read",
+          "name": "BotRead",
+          "guard": "~botSaved /\\ botBase = -1",
+          "updates": { "botBase": "diskRev" }
+        },
+        {
+          "id": "act-ui-commit",
+          "name": "UiCommitOk",
+          "guard": "~uiSaved /\\ uiBase = diskRev",
+          "updates": { "diskRev": "diskRev + 1", "uiSaved": "TRUE" },
+          "sourceNodeId": "n-optimistic"
+        },
+        {
+          "id": "act-ui-reload",
+          "name": "UiConflictReload",
+          "guard": "~uiSaved /\\ uiBase < diskRev",
+          "updates": { "uiBase": "diskRev" },
+          "sourceNodeId": "n-optimistic"
+        },
+        {
+          "id": "act-bot-commit",
+          "name": "BotCommitOk",
+          "guard": "~botSaved /\\ botBase = diskRev",
+          "updates": { "diskRev": "diskRev + 1", "botSaved": "TRUE" },
+          "sourceNodeId": "n-optimistic"
+        },
+        {
+          "id": "act-bot-reload",
+          "name": "BotConflictReload",
+          "guard": "~botSaved /\\ botBase >= 0 /\\ botBase < diskRev",
+          "updates": { "botBase": "diskRev" },
+          "sourceNodeId": "n-opt-q"
+        }
+      ],
+      "invariants": [
+        {
+          "id": "inv-no-lost",
+          "name": "NoLostUpdates",
+          "expr": "lostUpdates = 0"
+        },
+        {
+          "id": "inv-rev-match",
+          "name": "RevisionMatchesCommits",
+          "expr": "diskRev = (IF uiSaved THEN 1 ELSE 0) + (IF botSaved THEN 1 ELSE 0)"
+        }
+      ],
+      "goals": [
+        {
+          "id": "goal-both-saved",
+          "name": "BothEditsPreserved",
+          "expr": "uiSaved /\\ botSaved /\\ diskRev = 2"
+        }
+      ],
+      "terminalExpr": "uiSaved /\\ botSaved",
+      "maxStates": 200
+    },
+    {
+      "id": "model-naive-overwrite",
+      "name": "Buggy: Whole-File Overwrite",
+      "moduleName": "NaiveOverwrite",
+      "sourceNodeId": "n-naive",
+      "variables": [
+        { "name": "diskRev", "initial": 0, "allowedValues": [0, 1, 2] },
+        { "name": "uiBase", "initial": 0, "allowedValues": [0, 1] },
+        { "name": "botBase", "initial": -1, "allowedValues": [-1, 0, 1] },
+        { "name": "uiSaved", "initial": false, "allowedValues": [false, true] },
+        { "name": "botSaved", "initial": false, "allowedValues": [false, true] },
+        { "name": "lostUpdates", "initial": 0, "allowedValues": [0, 1] }
+      ],
+      "actions": [
+        {
+          "id": "act-naive-bot-read",
+          "name": "BotRead",
+          "guard": "~botSaved /\\ botBase = -1",
+          "updates": { "botBase": "diskRev" }
+        },
+        {
+          "id": "act-naive-ui-write",
+          "name": "UiOverwrite",
+          "guard": "~uiSaved",
+          "updates": {
+            "diskRev": "uiBase + 1",
+            "uiSaved": "TRUE",
+            "lostUpdates": "IF uiBase < diskRev THEN lostUpdates + 1 ELSE lostUpdates"
+          },
+          "sourceNodeId": "n-naive-con"
+        },
+        {
+          "id": "act-naive-bot-write",
+          "name": "BotOverwrite",
+          "guard": "~botSaved /\\ botBase >= 0",
+          "updates": {
+            "diskRev": "botBase + 1",
+            "botSaved": "TRUE",
+            "lostUpdates": "IF botBase < diskRev THEN lostUpdates + 1 ELSE lostUpdates"
+          },
+          "sourceNodeId": "n-naive-con"
+        }
+      ],
+      "invariants": [
+        {
+          "id": "inv-naive-no-lost",
+          "name": "NoLostUpdates",
+          "expr": "lostUpdates = 0"
+        }
+      ],
+      "goals": [
+        {
+          "id": "goal-naive-both",
+          "name": "BothEditsPreserved",
+          "expr": "uiSaved /\\ botSaved /\\ lostUpdates = 0"
+        }
+      ],
+      "terminalExpr": "uiSaved /\\ botSaved",
+      "maxStates": 200
+    }
+  ],
+  "updatedAt": "2026-01-15T10:06:00.000Z"
+}
